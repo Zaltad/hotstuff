@@ -1,10 +1,11 @@
 use crate::config::Committee;
 use bytes::Bytes;
 use crypto::{Digest, PublicKey};
-use log::{error, warn};
+use tracing::{error, warn, debug};
 use network::SimpleSender;
 use store::Store;
 use tokio::sync::mpsc::Receiver;
+use std::time::Duration;
 
 #[cfg(test)]
 #[path = "tests/helper_tests.rs"]
@@ -27,13 +28,14 @@ impl Helper {
         committee: Committee,
         store: Store,
         rx_request: Receiver<(Vec<Digest>, PublicKey)>,
+        delay: Duration
     ) {
         tokio::spawn(async move {
             Self {
                 committee,
                 store,
                 rx_request,
-                network: SimpleSender::new(),
+                network: SimpleSender::new(delay),
             }
             .run()
             .await;
@@ -55,9 +57,12 @@ impl Helper {
 
             // Reply to the request (the best we can).
             for digest in digests {
-                match self.store.read(digest.to_vec()).await {
-                    Ok(Some(data)) => self.network.send(address, Bytes::from(data)).await,
-                    Ok(None) => (),
+                match self.store.read(digest.to_vec(), false).await {
+                    Ok(Some(data)) => {
+                        debug!("Replying to sync request for batch {} from {}", digest, origin);
+                        self.network.send(address, Bytes::from(data)).await
+                    },
+                    Ok(None) => debug!("Received sync request for unknown batch {} from {}", digest, origin),
                     Err(e) => error!("{}", e),
                 }
             }

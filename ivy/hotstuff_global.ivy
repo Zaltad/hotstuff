@@ -1,0 +1,81 @@
+#lang ivy1.7
+
+include hotstuff_proof
+
+isolate hotstuff_global = {
+    relation voted(N:base.node,B:tree.block)
+    function max(N:base.node):heights.t
+    function lock(N:base.node):heights.t
+    relation chain(B:tree.block)
+    relation certified(B:tree.block)
+    definition certified(B) = B=tree.genesis | exists Q. forall N. base.member(N,Q) -> voted(N,B)
+    relation committed(B:tree.block,C:tree.block,D:tree.block)
+
+    after init {
+        voted(N,B) := B = tree.genesis;
+        chain(B) := B = tree.genesis;
+        max(N) := 0;
+        lock(N) := 0;
+        committed(B,C,D) := false;
+    }
+
+    action propose(b_new:tree.block,b_prev:tree.block,h:heights.t) = {
+        require ~tree.proposed(b_new);
+        require tree.proposed(b_prev);
+        require tree.block_height(b_prev) < h;
+        require certified(b_prev); #? nu gal Q voted, honest surinks balsus, bet neverifikuos
+        if chain(b_prev) {
+            chain(b_new) := true;
+        };
+        call hotstuff_proof.propose(b_new,b_prev,h);
+    }
+
+    action propose_forged(b_new:tree.block,b_prev:tree.block,h:heights.t) = {
+        require ~tree.proposed(b_new);
+        require tree.proposed(b_prev);
+        require tree.block_height(b_prev) < h;
+        call hotstuff_proof.propose_forged(b_new,b_prev,h);
+    }
+
+    action vote(n:base.node, b:tree.block, j:tree.block, jj:tree.block, jjj:tree.block) = {
+        require tree.proposed(b);
+        require tree.prev(b,j) & tree.prev(j,jj) & tree.prev(jj,jjj); #jjj->jj->j->b
+        require ~base.is_good(n) | max(n) < tree.block_height(b); #?max voted
+        require ~base.is_good(n) | lock(n) <= tree.block_height(j); #qc >= lock
+        require ~base.is_good(n) | chain(j); #parent chain
+        voted(n,b) := true;
+        if chain(b) {
+            max(n) := tree.block_height(b); #max tik jeigu chain
+            if lock(n) < tree.block_height(jj) {
+                lock(n) := tree.block_height(jj); #upd lock
+            };
+        };
+        call hotstuff_proof.vote(n,b,j,jj,jjj);
+    }
+
+    action commit(b:tree.block, j:tree.block, jj:tree.block, jjj:tree.block) = {
+        require chain(b);
+        require tree.prev(b,j) & tree.prev(j,jj) & tree.prev(jj,jjj); #jjj->jj->j->b
+        require heights.succ(tree.block_height(jjj),tree.block_height(jj)); #jjj(C),jj,j
+        require heights.succ(tree.block_height(jj),tree.block_height(j));
+        committed(jjj,jj,j) := true;
+        call hotstuff_proof.commit(b,j,jj,jjj);
+    }
+
+    export propose
+    export propose_forged
+    export vote
+    export commit
+
+    private {
+        invariant committed(B,C,D) <-> hotstuff_proof.committed(B,C,D)
+        invariant voted(N,B) <-> hotstuff_proof.voted(N,B)
+        invariant chain(B) <-> hotstuff_proof.chain(B)
+        invariant max(N) = hotstuff_proof.max(N)
+        invariant lock(N) = hotstuff_proof.lock(N)
+    }
+
+    specification {
+        invariant committed(B,C,D) & committed(B2,C2,D2) -> tree.ancestor(B,B2) | tree.ancestor(B2,B)
+    }
+} with heights, tree, base, hotstuff_proof

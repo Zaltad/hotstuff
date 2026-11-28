@@ -3,15 +3,17 @@ use crate::error::NetworkError;
 use bytes::Bytes;
 use futures::sink::SinkExt as _;
 use futures::stream::StreamExt as _;
-use log::{info, warn};
+use tracing::{info, warn};
 use rand::prelude::SliceRandom as _;
 use rand::rngs::SmallRng;
 use rand::SeedableRng as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use crate::reliable_sender::waitUntil;
 
 #[cfg(test)]
 #[path = "tests/simple_sender_tests.rs"]
@@ -24,26 +26,28 @@ pub struct SimpleSender {
     connections: HashMap<SocketAddr, Sender<Bytes>>,
     /// Small RNG just used to shuffle nodes and randomize connections (not crypto related).
     rng: SmallRng,
+    delay: Duration,
 }
 
 impl std::default::Default for SimpleSender {
     fn default() -> Self {
-        Self::new()
+        Self::new(Duration::from_nanos(0))
     }
 }
 
 impl SimpleSender {
-    pub fn new() -> Self {
+    pub fn new(delay: Duration) -> Self {
         Self {
             connections: HashMap::new(),
             rng: SmallRng::from_entropy(),
+            delay,
         }
     }
 
     /// Helper function to spawn a new connection.
-    fn spawn_connection(address: SocketAddr) -> Sender<Bytes> {
+    fn spawn_connection(address: SocketAddr, delay: Duration) -> Sender<Bytes> {
         let (tx, rx) = channel(1_000);
-        Connection::spawn(address, rx);
+        Connection::spawn(address, rx, delay);
         tx
     }
 
@@ -55,12 +59,15 @@ impl SimpleSender {
             if tx.send(data.clone()).await.is_ok() {
                 return;
             }
+            warn!("Cached connection to {} is dead, reconnecting", address);
         }
 
         // Otherwise make a new connection.
-        let tx = Self::spawn_connection(address);
+        let tx = Self::spawn_connection(address, self.delay);
         if tx.send(data).await.is_ok() {
             self.connections.insert(address, tx);
+        } else {
+            warn!("Failed to hand off message to new connection for {}", address);
         }
     }
 
@@ -91,12 +98,13 @@ struct Connection {
     address: SocketAddr,
     /// Channel from which the connection receives its commands.
     receiver: Receiver<Bytes>,
+    delay: Duration,
 }
 
 impl Connection {
-    fn spawn(address: SocketAddr, receiver: Receiver<Bytes>) {
+    fn spawn(address: SocketAddr, receiver: Receiver<Bytes>, delay: Duration) {
         tokio::spawn(async move {
-            Self { address, receiver }.run().await;
+            Self { address, receiver, delay }.run().await;
         });
     }
 
@@ -115,14 +123,39 @@ impl Connection {
         };
         info!("Outgoing connection established with {}", self.address);
 
+        let mut delayed: VecDeque<(Bytes, tokio::time::Instant)> = VecDeque::new();
         // Transmit messages once we have established a connection.
         loop {
             // Check if there are any new messages to send or if we get an ACK for messages we already sent.
             tokio::select! {
                 Some(data) = self.receiver.recv() => {
-                    if let Err(e) = writer.send(data).await {
-                        warn!("{}", NetworkError::FailedToSendMessage(self.address, e));
-                        return;
+                    if self.delay.is_zero() {
+                        let now = Instant::now();
+                        let res = writer.send(data).await;
+                        crypto::metrics::addNetwork(now.elapsed());
+                        if let Err(e) = res {
+                            warn!("{}", NetworkError::FailedToSendMessage(self.address, e));
+                            return;
+                        }
+                    } else {
+                        delayed.push_back((data, tokio::time::Instant::now() + self.delay));
+                    }
+                },
+                () = async { if let Some((_, deadline)) = delayed.front() { waitUntil(Some(*deadline)).await; } else { std::future::pending::<()>().await; } } => {
+                    let now = tokio::time::Instant::now();
+                    while let Some((_, deadline)) = delayed.front() {
+                        if *deadline <= now {
+                            let (data, deadline) = delayed.pop_front().unwrap();
+                            let sendStart = Instant::now();
+                            let res = writer.send(data).await;
+                            crypto::metrics::addNetwork(sendStart.elapsed() + self.delay + (now - deadline));
+                            if let Err(e) = res {
+                                warn!("{}", NetworkError::FailedToSendMessage(self.address, e));
+                                return;
+                            }
+                        } else {
+                            break;
+                        }
                     }
                 },
                 response = reader.next() => {

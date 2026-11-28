@@ -1,0 +1,9 @@
+Bootstrap: docker
+From: rust:1.88-slim
+
+%post
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        cmake \
+        clang \
+    && rm -rf /var/lib/apt/lists/*

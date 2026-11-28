@@ -51,8 +51,8 @@ class LocalBench:
             sleep(0.5)  # Removing the store may take time.
 
             # Recompile the latest code.
-            cmd = CommandMaker.compile().split()
-            subprocess.run(cmd, check=True, cwd=PathMaker.node_crate_path())
+            cmd = CommandMaker.compile()#.split()
+            subprocess.run(cmd, check=True, cwd=PathMaker.node_crate_path(), shell=True)
 
             # Create alias for the client and nodes binary.
             cmd = CommandMaker.alias_binaries(PathMaker.binary_path())
@@ -65,15 +65,18 @@ class LocalBench:
                 cmd = CommandMaker.generate_key(filename).split()
                 subprocess.run(cmd, check=True)
                 keys += [Key.from_file(filename)]
+            cmd = CommandMaker.generateMacKeys(key_files, outputDir='.').split()
+            subprocess.run(cmd, check=True)
+            macKeyFiles = [PathMaker.macKeyFile(i) for i in range(nodes)]
 
             names = [x.name for x in keys]
-            committee = LocalCommittee(names, self.BASE_PORT)
+            committee = LocalCommittee(names, self.BASE_PORT, self.faults)
             committee.print(PathMaker.committee_file())
 
             self.node_parameters.print(PathMaker.parameters_file())
 
             # Do not boot faulty nodes.
-            nodes = nodes - self.faults
+            # nodes = nodes - self.faults #TODO
 
             # Run the clients (they will wait for the nodes to be ready).
             addresses = committee.front
@@ -86,20 +89,21 @@ class LocalBench:
                     self.tx_size,
                     rate_share,
                     timeout,
-                    #nodes=addresses
+                    nodes=addresses
                 )
                 self._background_run(cmd, log_file)
 
             # Run the nodes.
             dbs = [PathMaker.db_path(i) for i in range(nodes)]
             node_logs = [PathMaker.node_log_file(i) for i in range(nodes)]
-            for key_file, db, log_file in zip(key_files, dbs, node_logs):
+            for i, (key_file, macKeyFile, db, log_file) in enumerate(zip(key_files, macKeyFiles, dbs, node_logs)):
                 cmd = CommandMaker.run_node(
                     key_file,
+                    macKeyFile,
                     PathMaker.committee_file(),
                     db,
                     PathMaker.parameters_file(),
-                    debug=debug
+                    debug=debug,
                 )
                 self._background_run(cmd, log_file)
 
@@ -114,7 +118,7 @@ class LocalBench:
 
             # Parse logs and return the parser.
             Print.info('Parsing logs...')
-            return LogParser.process('./logs', faults=self.faults)
+            return LogParser.process('./logs', faults=self.faults, verify=self.node_parameters.verify, rate=self.rate[0], duration=self.duration, speculor=self.node_parameters.speculor)
 
         except (subprocess.SubprocessError, ParseError) as e:
             self._kill_nodes()

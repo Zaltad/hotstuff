@@ -25,13 +25,21 @@ class CommandMaker:
         return f'./node keys --filename {filename}'
 
     @staticmethod
-    def run_node(keys, committee, store, parameters, debug=False):
+    def generateMacKeys(keyFiles, outputDir='.'):
+        assert isinstance(keyFiles, list) and all(isinstance(x, str) for x in keyFiles)
+        assert isinstance(outputDir, str)
+        #cd keys && ../node mac-keys --keys .node-0.json .node-1.json .node-2.json .node-3.json --output .
+        #./node mac-keys --keys .node-0.json .node-1.json .node-2.json .node-3.json --output .
+        return f'./node mac-keys --keys {" ".join(keyFiles)} --output {outputDir}'
+
+    @staticmethod
+    def run_node(keys, macKeyFile, committee, store, parameters, debug=False):
         assert isinstance(keys, str)
         assert isinstance(committee, str)
         assert isinstance(parameters, str)
         assert isinstance(debug, bool)
-        v = '-vvv' if debug else '-vv'
-        return (f'./node {v} run --keys {keys} --committee {committee} '
+        v = '-vvvv' if debug else '-vv'
+        return (f'./node {v} run --keys {keys} --mac-keys {macKeyFile} --committee {committee} '
                 f'--store {store} --parameters {parameters}')
 
     @staticmethod

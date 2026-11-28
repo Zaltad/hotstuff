@@ -1,0 +1,109 @@
+#lang ivy1.7
+
+include hotstuff_base
+
+isolate hotstuff_proof = {
+    function max(N:base.node):heights.t
+    function lock(N:base.node):heights.t
+    relation voted(N:base.node,B:tree.block)
+    #node N voted for an ancestor(DESCENDANT) of B at height H.
+    relation votedb(N:base.node,B:tree.block, H:heights.t)
+    relation votedh(N:base.node, H:heights.t)
+    relation chain(B:tree.block)
+    relation certified(B:tree.block)
+    definition certified(B) = B=tree.genesis | exists Q. forall N. base.member(N,Q) -> voted(N,B)
+    relation committed(B:tree.block,C:tree.block,D:tree.block)
+    relation confirm(B:tree.block,C:tree.block,D:tree.block)
+    definition confirm(B,C,D) = tree.prev(C,B) & tree.prev(D,C)
+                                & heights.succ(tree.block_height(B), tree.block_height(C))
+                                & heights.succ(tree.block_height(C), tree.block_height(D)) #B->C(+1)->D(+1)
+
+    after init {
+        votedb(N,B,H) := B = tree.genesis & H = 0;
+        votedh(N,H) := H = 0;
+        voted(N,B) := B = tree.genesis;
+        chain(B) := B = tree.genesis;
+        max(N) := 0;
+        lock(N) := 0;
+        committed(B,C,D) := false
+    }
+
+    action propose(b_new:tree.block,b_prev:tree.block,h:heights.t) = {
+        require ~tree.proposed(b_new);
+        require tree.proposed(b_prev);
+        require tree.block_height(b_prev) < h;
+        require certified(b_prev);
+        call tree.propose(b_new,b_prev,h);
+        if chain(b_prev) {
+            chain(b_new) := true;
+        };
+    }
+
+    action propose_forged(b_new:tree.block,b_prev:tree.block,h:heights.t) = {
+        require ~tree.proposed(b_new);
+        require tree.proposed(b_prev);
+        require tree.block_height(b_prev) < h;
+        call tree.propose(b_new,b_prev,h);
+    }
+
+    action vote(n:base.node, b:tree.block, j:tree.block, jj:tree.block, jjj:tree.block) = {
+        require tree.proposed(b);
+        require tree.prev(b,j) & tree.prev(j,jj) & tree.prev(jj,jjj);
+        require ~base.is_good(n) | max(n) < tree.block_height(b);
+        require ~base.is_good(n) | lock(n) <= tree.block_height(j);
+        require ~base.is_good(n) | chain(j);
+        voted(n,b) := true;
+        if chain(b) {
+            votedb(n,B,tree.block_height(b)) := votedb(n,B,tree.block_height(b)) | tree.ancestor(B,b); #B(b) B->b
+            votedh(n,tree.block_height(b)) := true;
+            max(n) := tree.block_height(b);
+            if lock(n) < tree.block_height(jj) {
+                lock(n) := tree.block_height(jj);
+            };
+        };
+    }
+
+    action commit(b:tree.block, j:tree.block, jj:tree.block, jjj:tree.block) = {
+        require chain(b);
+        require tree.prev(b,j);
+        require confirm(jjj,jj,j); #jjj->jj(+1)->j(+1)
+        committed(jjj,jj,j) := true;
+    }
+
+    # export vote
+    # export propose
+    # export propose_forged
+    # export commit
+    private {
+        invariant chain(tree.genesis)
+        invariant chain(B) -> tree.proposed(B)
+        invariant chain(B) & tree.prev(B,C) & B ~= tree.genesis -> certified(C) & chain(C) #C(cert,ch)->B(ch)
+        invariant voted(N,B) -> tree.proposed(B)
+        invariant voted(N,B) & chain(B) & base.is_good(N) -> tree.block_height(B) <= max(N) #B(V,ch)<=lastvoted
+        invariant votedh(N,H) & base.is_good(N) -> H <= max(N) #jei voted, tai <=lastvoted ?bet gali vote ir uz invalid, tai laikinai bus uz > lastvoted
+        invariant voted(N,B) & chain(B) -> votedh(N,tree.block_height(B)) #B(V,ch), tai balsavo h(B)
+        invariant voted(N,C) & chain(C) & tree.ancestor(B,C) -> votedb(N,B,tree.block_height(C)) #B->C(ch)
+        invariant votedb(N,B,H) -> votedh(N,H) #jei balsavo uz B descendant H, tai ir H balsavo 
+        invariant votedb(N,B,H) & voted(N,C) & chain(C) & tree.block_height(C) = H & base.is_good(N) -> tree.ancestor(B,C) #B->C(V,ch,H)
+        invariant voted(N,B) & voted(N,C) & chain(B) & chain(C) & B ~= C & base.is_good(N) -> tree.block_height(B) ~= tree.block_height(C) #h(B(V,ch))!=h(C(V,ch))
+        invariant voted(N,B) & chain(B) & tree.prev(B,J) & tree.prev(J,JJ) -> tree.block_height(JJ) <= lock(N) #JJ(<=L)->J->B(V,ch)
+        invariant chain(B) & chain(C) & certified(B) & certified(C) & B ~= C -> tree.block_height(B) ~= tree.block_height(C) #h(B(ch,cert))!=h(C(ch,cert))
+        #B(L)->C->D(V,ch)<F E->F(V,ch): B<=E
+        invariant tree.prev(D,C) & tree.prev(C,B) &
+                    voted(N,D) & chain(D) & base.is_good(N) &
+                    tree.prev(F,E) & voted(N,F) & chain(F) &
+                    tree.block_height(D) < tree.block_height(F)
+                    -> tree.block_height(B) <= tree.block_height(E)
+        #B(L)->C(+1)->D(+1,ch)<=h(n V, !V for B descendant at h, !V D),F(ch,cert) B-x>F
+        invariant confirm(B,C,D) & chain(D) & chain(F) & certified(F) & ~tree.ancestor(B,F) & tree.block_height(D) <= tree.block_height(F) ->
+                exists H. exists N. tree.block_height(D) <= H & base.is_good(N) & base.member(N,Q) & votedh(N,H) & ~votedb(N,B,H) & ~voted(N,D)
+        invariant committed(B,C,D) -> confirm(B,C,D) & chain(D) & certified(D)
+        invariant committed(B,C,D) -> chain(B) & certified(B) & chain(C) & certified(C)
+    }
+
+    specification {
+        #B->C(+1)->D(+1,ch,cert) B<F(ch,cert): B->F
+        invariant confirm(B,C,D) & chain(D) & certified(D) & chain(F) & certified(F) & tree.block_height(B) < tree.block_height(F) -> tree.ancestor(B,F)
+        invariant committed(B,C,D) & committed(B2,C2,D2) -> tree.ancestor(B,B2) | tree.ancestor(B2,B)
+    }
+} with heights, tree, base

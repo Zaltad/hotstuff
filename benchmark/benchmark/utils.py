@@ -32,6 +32,11 @@ class PathMaker:
         return f'.node-{i}.json'
 
     @staticmethod
+    def macKeyFile(i):
+        assert isinstance(i, int) and i >= 0
+        return f'.mac-{i}.json'
+
+    @staticmethod
     def db_path(i):
         assert isinstance(i, int) and i >= 0
         return f'.db-{i}'
@@ -55,10 +60,10 @@ class PathMaker:
         return 'results'
 
     @staticmethod
-    def result_file(faults, nodes, rate, tx_size):
+    def result_file(faults, nodes, rate, tx_size, verify, clients):
         return join(
             PathMaker.results_path(), 
-            f'bench-{faults}-{nodes}-{rate}-{tx_size}.txt'
+            f'bench-{faults}-{nodes}-{rate}-{tx_size}-opt-{clients}cl.txt' #TODO opt/{verify}
         )
 
     @staticmethod
@@ -66,10 +71,10 @@ class PathMaker:
         return 'plots'
 
     @staticmethod
-    def agg_file(type, faults, nodes, rate, tx_size, max_latency):
+    def agg_file(type, faults, nodes, rate, tx_size, max_latency, verify):
         return join(
             PathMaker.plots_path(),
-            f'{type}-{faults}-{nodes}-{rate}-{tx_size}-{max_latency}.txt'
+            f'{type}-{faults}-{nodes}-{rate}-{tx_size}-{max_latency}-{verify}.txt'
         )
 
     @staticmethod

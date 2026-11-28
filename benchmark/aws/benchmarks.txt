@@ -1,0 +1,64 @@
+3-chain, 3 runs / 5 runs su kazkuriuo vienu
+n 10 tx 50000 512 f 0 bench-10-50000-512-0.txt)
+n 10 tx 60000 512 f 0 bench-10-60000-512-0.txt)
+n 10 tx 70000 512 f 0 bench-10-70000-512-0.txt)
+n 10 tx 80000 512 f 0 bench-10-80000-512-0.txt)
+n 10 tx 85000 512 f 0 bench-10-85000-512-0.txt)
+
+n 20 tx 10000 512 f 1 bench-20-10000-512-1.txt)
+n 20 tx 10000 512 f 3 bench-20-10000-512-3.txt)
+n 20 tx 20000 512 f 3 bench-20-20000-512-3.txt)
+n 20 tx 30000 512 f 1 bench-20-30000-512-1.txt)
+n 20 tx 30000 512 f 3 bench-20-30000-512-3.txt)
+n 20 tx 40000 512 f 0 bench-20-40000-512-0.txt)
+n 20 tx 50000 512 f 0 bench-20-50000-512-0.txt)
+n 20 tx 50000 512 f 1 bench-20-50000-512-1.txt)
+n 20 tx 50000 512 f 3 bench-20-50000-512-3.txt)
+n 20 tx 60000 512 f 0 bench-20-60000-512-0.txt)
+n 20 tx 70000 512 f 0 bench-20-70000-512-0.txt)
+n 20 tx 70000 512 f 1 bench-20-70000-512-1.txt)
+n 20 tx 70000 512 f 3 bench-20-70000-512-3.txt)
+n 20 tx 80000 512 f 0 bench-20-80000-512-0.txt)
+n 20 tx 80000 512 f 1 bench-20-80000-512-1.txt)
+n 20 tx 100000 512 f 1 bench-20-100000-512-1.txt)
+n 20 tx 100000 512 f 3 bench-20-100000-512-3.txt)
+n 50 tx 20000 512 f 0 bench-50-20000-512-0.txt)
+n 50 tx 30000 512 f 0 bench-50-30000-512-0.txt)
+n 50 tx 40000 512 f 0 bench-50-40000-512-0.txt)
+n 50 tx 50000 512 f 0 bench-50-50000-512-0.txt)
+
+2-chain, 5 runs, buvo 4
+n 10 tx 1000 512 f 3 bench-3-10-1000-512.txt
+n 10 tx 5000 512 f 3 bench-3-10-5000-512.txt
+n 10 tx 10000 512 f 0 bench-0-10-10000-512.txt
+n 10 tx 10000 512 f 1 bench-1-10-10000-512.txt
+n 10 tx 10000 512 f 3 bench-3-10-10000-512.txt
+n 10 tx 50000 512 f 1 bench-1-10-50000-512.txt
+n 10 tx 60000 512 f 1 bench-1-10-60000-512.txt
+n 10 tx 60000 512 f 3 bench-3-10-60000-512.txt
+n 10 tx 70000 512 f 1 bench-1-10-70000-512.txt
+n 10 tx 80000 512 f 0 bench-0-10-80000-512.txt
+n 10 tx 80000 512 f 1 bench-1-10-80000-512.txt
+n 10 tx 90000 512 f 1 bench-1-10-90000-512.txt
+n 10 tx 100000 512 f 0 bench-0-10-100000-512.txt
+n 10 tx 100000 512 f 1 bench-1-10-100000-512.txt
+n 10 tx 110000 512 f 0 bench-0-10-110000-512.txt
+n 10 tx 110000 512 f 1 bench-1-10-110000-512.txt
+n 10 tx 120000 512 f 0 bench-0-10-120000-512.txt
+
+n 20 tx 10000 512 f 0 bench-0-20-10000-512.txt
+n 20 tx 80000 512 f 0 bench-0-20-80000-512.txt
+n 20 tx 100000 512 f 0 bench-0-20-100000-512.txt
+n 20 tx 130000 512 f 0 bench-0-20-130000-512.txt
+n 20 tx 135000 512 f 0 bench-0-20-135000-512.txt
+n 20 tx 140000 512 f 0 bench-0-20-140000-512.txt
+n 50 tx 10000 512 f 0 bench-0-50-10000-512.txt
+n 50 tx 20000 512 f 0 bench-0-50-20000-512.txt
+n 50 tx 30000 512 f 0 bench-0-50-30000-512.txt
+n 50 tx 40000 512 f 0 bench-0-50-40000-512.txt
+n 50 tx 50000 512 f 0 bench-0-50-50000-512.txt
+n 50 tx 60000 512 f 0 bench-0-50-60000-512.txt
+n 50 tx 70000 512 f 0 bench-0-50-70000-512.txt
+n 50 tx 80000 512 f 0 bench-0-50-80000-512.txt
+n 50 tx 90000 512 f 0 bench-0-50-90000-512.txt
+n 50 tx 100000 512 f 0 bench-0-50-100000-512.txt

@@ -6,7 +6,7 @@ use thiserror::Error;
 #[macro_export]
 macro_rules! bail {
     ($e:expr) => {
-        return Err($e);
+        return Err($e)
     };
 }
 
@@ -38,8 +38,8 @@ pub enum ConsensusError {
     #[error("Invalid signature")]
     InvalidSignature(#[from] CryptoError),
 
-    #[error("Received more than one vote from {0}")]
-    AuthorityReuse(PublicKey),
+    #[error("Received more than one vote from {0} {1}")]
+    AuthorityReuse(PublicKey, String),
 
     #[error("Received vote from unknown authority {0}")]
     UnknownAuthority(PublicKey),
@@ -62,4 +62,13 @@ pub enum ConsensusError {
 
     #[error("Invalid payload")]
     InvalidPayload,
+
+    #[error("Message is missing a required MAC tag")]
+    MissingMac,
+
+    #[error("Invalid MAC tag")]
+    InvalidMac,
+
+    #[error("No MAC key known for peer {0}")]
+    MissingMacKey(PublicKey),
 }

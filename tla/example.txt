@@ -1,0 +1,15 @@
+10f3
+Good == {0, 1, 2, 3, 4, 5, 6},
+Bad == {7, 8, 9},
+4f1
+Corr == {1, 2, 3},
+Byzantine == {1},
+5f1
+Good == {0, 1, 2, 3},
+Bad == {4},
+7f2
+Good == {0, 1, 2, 3, 4},
+Bad == {5, 6},
+
+java -jar tla2tools.jar -workers 8 -config speculor.cfg -simulate -depth 100 speculor.tla
+./apalache-0.63.0/bin/apalache-mc check --config=speculor.cfg speculor.tla

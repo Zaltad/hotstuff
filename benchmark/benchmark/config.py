@@ -19,7 +19,7 @@ class Key:
 
 
 class Committee:
-    def __init__(self, names, consensus_addr, transactions_addr, mempool_addr):
+    def __init__(self, names, consensus_addr, transactions_addr, mempool_addr, faults):
         inputs = [names, consensus_addr, transactions_addr, mempool_addr]
         assert all(isinstance(x, list) for x in inputs)
         assert all(isinstance(x, str) for y in inputs for x in y)
@@ -29,6 +29,7 @@ class Committee:
         self.consensus = consensus_addr
         self.front = transactions_addr
         self.mempool = mempool_addr
+        self.faults = faults
 
         self.json = {
             'consensus': self._build_consensus(),
@@ -37,8 +38,8 @@ class Committee:
 
     def _build_consensus(self):
         node = {}
-        for a, n in zip(self.consensus, self.names):
-            node[n] = {'name': n, 'stake': 1, 'address': a}
+        for idx, (a, n) in enumerate(zip(self.consensus, self.names)):
+            node[n] = {'name': n, 'stake': 1, 'address': a, 'faulty': (idx >= len(self.names) - self.faults)}
         return {'authorities': node, 'epoch': 1}
 
     def _build_mempool(self):
@@ -66,7 +67,7 @@ class Committee:
         with open(filename, 'r') as f:
             data = load(f)
 
-        consensus_authorities = data['consensus']['authorities'].values()
+        consensus_authorities = data['consensus']['authorities']
         mempool_authorities = data['mempool']['authorities'].values()
 
         names = [x['name'] for x in consensus_authorities]
@@ -79,7 +80,7 @@ class Committee:
 
 
 class LocalCommittee(Committee):
-    def __init__(self, names, port):
+    def __init__(self, names, port, faults):
         assert isinstance(names, list) and all(
             isinstance(x, str) for x in names)
         assert isinstance(port, int)
@@ -87,7 +88,7 @@ class LocalCommittee(Committee):
         consensus = [f'127.0.0.1:{port + i}' for i in range(size)]
         front = [f'127.0.0.1:{port + i + size}' for i in range(size)]
         mempool = [f'127.0.0.1:{port + i + 2*size}' for i in range(size)]
-        super().__init__(names, consensus, front, mempool)
+        super().__init__(names, consensus, front, mempool, faults)
 
 
 class NodeParameters:
@@ -96,11 +97,14 @@ class NodeParameters:
         try:
             inputs += [json['consensus']['timeout_delay']]
             inputs += [json['consensus']['sync_retry_delay']]
+            inputs += [json['consensus']['verify']]
             inputs += [json['mempool']['gc_depth']]
             inputs += [json['mempool']['sync_retry_delay']]
             inputs += [json['mempool']['sync_retry_nodes']]
             inputs += [json['mempool']['batch_size']]
             inputs += [json['mempool']['max_batch_delay']]
+            inputs += [json['mempool']['verify']]
+            assert json['consensus']['verify'] == json['mempool']['verify']
         except KeyError as e:
             raise ConfigError(f'Malformed parameters: missing key {e}')
 
@@ -108,6 +112,9 @@ class NodeParameters:
             raise ConfigError('Invalid parameters type')
 
         self.timeout_delay = json['consensus']['timeout_delay']
+        self.verify = json['consensus']['verify']
+        self.speculor = json['consensus']['speculor']
+        self.inMemory = json['consensus']['inmemory']
         self.json = json
 
     def print(self, filename):
@@ -165,6 +172,8 @@ class PlotParameters:
             if not max_lat:
                 raise ConfigError('Missing max latency')
             self.max_latency = [int(x) for x in max_lat]
+            self.scale = json['scale']
+            self.ticks = json['ticks']
 
         except KeyError as e:
             raise ConfigError(f'Malformed bench parameters: missing key {e}')

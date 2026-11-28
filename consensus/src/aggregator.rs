@@ -1,10 +1,11 @@
+#![deny(unused_must_use)]
 use crate::config::{Committee, Stake};
 use crate::consensus::Round;
 use crate::error::{ConsensusError, ConsensusResult};
-use crate::messages::{Timeout, Vote, QC, TC};
+use crate::messages::{Status, Timeout, Vote, QC, TC};
 use crypto::Hash as _;
 use crypto::{Digest, PublicKey, Signature};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[cfg(test)]
 #[path = "tests/aggregator_tests.rs"]
@@ -12,7 +13,7 @@ pub mod aggregator_tests;
 
 pub struct Aggregator {
     committee: Committee,
-    votes_aggregators: HashMap<Round, HashMap<Digest, Box<QCMaker>>>,
+    pub votes_aggregators: HashMap<Round, HashMap<Digest, Box<QCMaker>>>, //vote.digest
     timeouts_aggregators: HashMap<Round, Box<TCMaker>>,
 }
 
@@ -50,23 +51,35 @@ impl Aggregator {
     }
 
     pub fn cleanup(&mut self, round: &Round) {
-        self.votes_aggregators.retain(|k, _| k >= round);
+        // self.votes_aggregators.retain(|k, _| k >= round);
         self.timeouts_aggregators.retain(|k, _| k >= round);
+    }
+
+    pub fn verifiedVote(&mut self, vote: &Vote, valid: bool) -> bool {
+        self.votes_aggregators.entry(vote.round).or_insert_with(HashMap::new).entry(vote.digest()).or_insert_with(|| Box::new(QCMaker::new())).verifiedVote(vote, valid, &self.committee)
     }
 }
 
-struct QCMaker {
+pub struct QCMaker {
     weight: Stake,
-    votes: Vec<(PublicKey, Signature)>,
+    // votes: Vec<(PublicKey, Signature)>,
+    votes: BTreeMap<PublicKey, Signature>,
     used: HashSet<PublicKey>,
+    pub qc: Option<QC>,
+    pending: HashSet<PublicKey>,
+    pub status: Status,
 }
 
 impl QCMaker {
     pub fn new() -> Self {
         Self {
             weight: 0,
-            votes: Vec::new(),
+            votes: BTreeMap::new(),
             used: HashSet::new(),
+            qc: None,
+            //votes included to qc with unknown outcome. Votes can be both added and removed, used are add-only.
+            pending: HashSet::new(),
+            status: Status::Pending,
         }
     }
 
@@ -77,20 +90,45 @@ impl QCMaker {
         // Ensure it is the first time this authority votes.
         ensure!(
             self.used.insert(author),
-            ConsensusError::AuthorityReuse(author)
+            ConsensusError::AuthorityReuse(author, format!("QC{}", vote.digest()))
         );
 
-        self.votes.push((author, vote.signature));
+        self.votes.insert(author, vote.signature);
         self.weight += committee.stake(&author);
+        if self.qc.is_none() {
+            self.pending.insert(author);
+        }
         if self.weight >= committee.quorum_threshold() {
             self.weight = 0; // Ensures QC is only made once.
-            return Ok(Some(QC {
+            let qc = QC {
                 hash: vote.hash.clone(),
                 round: vote.round,
                 votes: self.votes.clone(),
-            }));
+            };
+            self.qc = Some(qc.clone());
+            return Ok(Some(qc));
         }
         Ok(None)
+    }
+
+    pub fn verifiedVote(&mut self, vote: &Vote, valid: bool, committee: &Committee) -> bool {
+        self.pending.remove(&vote.author);
+        if !valid {
+            //may be not added to qc (if blacklisted, immediately verified and invalid), so no need to decrease weight
+            if self.qc.is_none() && self.votes.contains_key(&vote.author) {
+                self.weight -= committee.stake(&vote.author);
+                self.votes.remove(&vote.author);
+            } else if let Some(qc) = &self.qc {
+                if qc.votes.contains_key(&vote.author) && self.status != Status::Invalid {
+                    self.status = Status::Invalid;
+                    return true
+                }
+            }
+        } else if self.qc.is_some() && self.pending.is_empty() && self.status == Status::Pending {
+            self.status = Status::Valid;
+            return true
+        }
+        false
     }
 }
 
@@ -120,7 +158,7 @@ impl TCMaker {
         // Ensure it is the first time this authority votes.
         ensure!(
             self.used.insert(author),
-            ConsensusError::AuthorityReuse(author)
+            ConsensusError::AuthorityReuse(author, format!("TC{}", timeout.round))
         );
 
         // Add the timeout to the accumulator.

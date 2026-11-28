@@ -1,19 +1,20 @@
 use crate::mempool::MempoolMessage;
 use crate::quorum_waiter::QuorumWaiterMessage;
 use bytes::Bytes;
-#[cfg(feature = "benchmark")]
+// #[cfg(feature = "benchmark")]
 use crypto::Digest;
 use crypto::PublicKey;
-#[cfg(feature = "benchmark")]
+// #[cfg(feature = "benchmark")]
 use ed25519_dalek::{Digest as _, Sha512};
 #[cfg(feature = "benchmark")]
-use log::info;
+use tracing::{info};
 use network::ReliableSender;
-#[cfg(feature = "benchmark")]
+// #[cfg(feature = "benchmark")]
 use std::convert::TryInto as _;
 use std::net::SocketAddr;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{sleep, Duration, Instant};
+use tracing::instrument;
 
 #[cfg(test)]
 #[path = "tests/batch_maker_tests.rs"]
@@ -31,7 +32,8 @@ pub struct BatchMaker {
     /// Channel to receive transactions from the network.
     rx_transaction: Receiver<Transaction>,
     /// Output channel to deliver sealed batches to the `QuorumWaiter`.
-    tx_message: Sender<QuorumWaiterMessage>,
+    tx_messageMempool: Sender<QuorumWaiterMessage>,
+    tx_message: Sender<MempoolMessage>,
     /// The network addresses of the other mempools.
     mempool_addresses: Vec<(PublicKey, SocketAddr)>,
     /// Holds the current batch.
@@ -40,6 +42,7 @@ pub struct BatchMaker {
     current_batch_size: usize,
     /// A network sender to broadcast the batches to the other mempools.
     network: ReliableSender,
+    mempool: bool,
 }
 
 impl BatchMaker {
@@ -47,19 +50,24 @@ impl BatchMaker {
         batch_size: usize,
         max_batch_delay: u64,
         rx_transaction: Receiver<Transaction>,
-        tx_message: Sender<QuorumWaiterMessage>,
+        tx_messageMempool: Sender<QuorumWaiterMessage>,
+        tx_message: Sender<MempoolMessage>,
         mempool_addresses: Vec<(PublicKey, SocketAddr)>,
+        mempool: bool,
+        delay: Duration
     ) {
         tokio::spawn(async move {
             Self {
                 batch_size,
                 max_batch_delay,
                 rx_transaction,
+                tx_messageMempool,
                 tx_message,
                 mempool_addresses,
                 current_batch: Batch::with_capacity(batch_size * 2),
                 current_batch_size: 0,
-                network: ReliableSender::new(),
+                network: ReliableSender::new(delay),
+                mempool,
             }
             .run()
             .await;
@@ -98,7 +106,9 @@ impl BatchMaker {
     }
 
     /// Seal and broadcast the current batch.
+    #[instrument(level = "trace", skip_all)]
     async fn seal(&mut self) {
+        let now = std::time::Instant::now();
         #[cfg(feature = "benchmark")]
         let size = self.current_batch_size;
 
@@ -114,43 +124,49 @@ impl BatchMaker {
         // Serialize the batch.
         self.current_batch_size = 0;
         let batch: Vec<_> = self.current_batch.drain(..).collect();
-        let message = MempoolMessage::Batch(batch);
-        let serialized = bincode::serialize(&message).expect("Failed to serialize our own batch");
+        let message = MempoolMessage::Batch(batch); //TODO size
 
-        #[cfg(feature = "benchmark")]
-        {
+        if self.mempool {
+            let serialized = bincode::serialize(&message).expect("Failed to serialize our own batch");
+
             // NOTE: This is one extra hash that is only needed to print the following log entries.
             let digest = Digest(
                 Sha512::digest(&serialized).as_slice()[..32]
                     .try_into()
                     .unwrap(),
             );
+            #[cfg(feature = "benchmark")]
+            {
+                for id in tx_ids {
+                    // NOTE: This log entry is used to compute performance.
+                    info!(
+                        "Batch {:?} contains sample tx {}",
+                        digest,
+                        u64::from_be_bytes(id)
+                    );
+                }
 
-            for id in tx_ids {
                 // NOTE: This log entry is used to compute performance.
-                info!(
-                    "Batch {:?} contains sample tx {}",
-                    digest,
-                    u64::from_be_bytes(id)
-                );
+                info!("Batch {:?} contains {} B", digest, size);
             }
 
-            // NOTE: This log entry is used to compute performance.
-            info!("Batch {:?} contains {} B", digest, size);
+            // Broadcast the batch through the network.
+            let (names, addresses): (Vec<_>, _) = self.mempool_addresses.iter().cloned().unzip();
+            let bytes = Bytes::from(serialized.clone());
+            let (handlers, sentHandlers) = self.network.broadcast(addresses, bytes).await;
+
+            // Send the batch through the deliver channel for further processing.
+            self.tx_messageMempool
+                .send(QuorumWaiterMessage {
+                    batch: (serialized, digest),
+                    handlers: names.into_iter().zip(handlers.into_iter()).collect(),
+                    sentHandlers
+                })
+                .await
+                .expect("Failed to deliver batch");
+        } else {
+            self.tx_message.send(message).await.expect("Failed to deliver batch");
         }
-
-        // Broadcast the batch through the network.
-        let (names, addresses): (Vec<_>, _) = self.mempool_addresses.iter().cloned().unzip();
-        let bytes = Bytes::from(serialized.clone());
-        let handlers = self.network.broadcast(addresses, bytes).await;
-
-        // Send the batch through the deliver channel for further processing.
-        self.tx_message
-            .send(QuorumWaiterMessage {
-                batch: serialized,
-                handlers: names.into_iter().zip(handlers.into_iter()).collect(),
-            })
-            .await
-            .expect("Failed to deliver batch");
+        crypto::metrics::addMempool(now.elapsed());
     }
 }

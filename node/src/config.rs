@@ -1,5 +1,5 @@
-use consensus::{Committee as ConsensusCommittee, Parameters as ConsensusParameters};
-use crypto::{generate_keypair, generate_production_keypair, PublicKey, SecretKey};
+use consensus::{CommitteeOrder as ConsensusCommittee, Parameters as ConsensusParameters};
+use crypto::{generate_keypair, generate_production_keypair, PublicKey, SecretKey, PairMacKey};
 use mempool::{Committee as MempoolCommittee, Parameters as MempoolParameters};
 use rand::rngs::StdRng;
 use rand::SeedableRng as _;
@@ -9,6 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::BufWriter;
 use std::io::Write as _;
 use thiserror::Error;
+use std::collections::HashMap;
 
 #[derive(Error, Debug)]
 pub enum ConfigError {
@@ -85,3 +86,20 @@ pub struct Committee {
 }
 
 impl Export for Committee {}
+
+impl Export for PairMacKey {}
+pub type MacKeys = HashMap<PublicKey, PairMacKey>;
+impl Export for MacKeys {}
+
+pub fn generatePairwiseMacKeys(names: &[PublicKey]) -> Vec<MacKeys> {
+    let n = names.len();
+    let mut maps: Vec<MacKeys> = (0..n).map(|_| HashMap::new()).collect();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let shared = PairMacKey::new();
+            maps[i].insert(names[j], shared.clone());
+            maps[j].insert(names[i], shared);
+        }
+    }
+    maps
+}

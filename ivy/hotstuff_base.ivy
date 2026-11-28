@@ -1,0 +1,83 @@
+#lang ivy1.7
+
+include order
+
+module total_order(t) = {
+    property [transitivity] X:t < Y & Y < Z -> X < Z  
+    property [antisymmetry] ~(X:t < Y & Y < X)
+    property [totality] X:t < Y | X=Y | Y < X
+}
+
+instance heights:unbounded_sequence
+
+# isolate heights = {
+#     type t
+#     # individual min:t
+#     specification {
+#         instantiate total_order(t)
+#         property [minimum] 0 < H:t | 0 = H:t
+#     }
+#     implementation {
+#         interpret t -> nat
+#     }
+# }
+
+isolate tree = {
+    type block
+    individual genesis:block
+    function block_height(B:block):heights.t
+    relation prev(B:block, C:block)
+    relation proposed(B:block)
+    relation ancestor(B:block, C:block)
+
+    after init {
+        prev(B, C) := false;
+        prev(genesis, genesis) := true;
+        proposed(B) := B = genesis;
+        block_height(B) := 0;
+        ancestor(B, C) := B=C;
+    }
+
+    action propose(bNew:block, bPrev:block, h:heights.t) = {
+        require ~proposed(bNew);
+        require proposed(bPrev);
+        require block_height(bPrev) < h;
+        prev(bNew, bPrev) := true; #prev(child,parent)
+        block_height(bNew) := h;
+        proposed(bNew) := true;
+        ancestor(B, bNew) := ancestor(B, bPrev) | B=bPrev | B = bNew; #ancestor(ancestor,descendant)
+    }
+    #export propose
+    specification {
+        invariant prev(genesis, genesis)
+        invariant prev(B, C) -> ancestor(C, B) #Bchild,Cparent
+        invariant prev(D, C) & ancestor(B, C) -> ancestor(B, D) #B->C->D
+        invariant ~proposed(B) -> ~prev(B, C) #jei ne proposed, negali but child
+        invariant ~proposed(B) -> block_height(B) = 0 #jei ne proposed, tai h=0
+        invariant prev(B, C) & prev(B, D) -> C=D #C->B, D->B C=D
+        invariant prev(B, C) & prev(C, B) -> C=tree.genesis #C->B B->C C=gen ?B=gen as well
+        invariant prev(B, C) & B ~= C -> block_height(C) < block_height(B) #C->B hC<hB
+        invariant prev(B, C) -> proposed(C) #jei prev, tai proposed parent
+        invariant proposed(B) -> ancestor(genesis, B) #visi gen proteviai
+        invariant prev(B, C) -> ancestor(C, B) #C->B
+        invariant ancestor(B, C) & B ~= C -> block_height(B) < block_height(C) #B->C hB<hC
+        invariant ancestor(B, C) & ~proposed(B) -> B=C #B->C, B not proposed, B=C, C not proposed as well?
+        invariant ancestor(B, B) #savo protevis
+        invariant ancestor(B, C) & ancestor(C, B) -> B=C #B->C C->B B=C
+        invariant ancestor(B, C) & ancestor(C, D) -> ancestor(B, D) #B->C C->D B->D
+        invariant ancestor(B, D) & ancestor(C, D) -> ancestor(B, C) | ancestor(C, B) #B->D, C->D B->C or C->B
+        invariant ancestor(B, D) & ancestor(C, D) &  ancestor(B, C) & B ~= C & C ~= D -> ~prev(D, B) #B->D B->C->D B!=C C!=D !(B->D), yra tarpinis, gal sitas violate
+        #invariant proposed(B) -> exists D. prev(B, D)
+        #invariant prev(B, C) -> exists D. prev(B, D)
+        #invariant ancestor(B, C) & B~=C -> exists D. prev(C, D) & ancestor(B, D)
+    }
+} with heights
+
+isolate base = {
+    type node
+    type quorum
+    relation member(N:node, Q:quorum)
+    relation is_good(N:node)
+    axiom forall Q. exists N. is_good(N) & member(N, Q)
+    axiom forall Q1, Q2. exists N. is_good(N) & member(N, Q1) & member(N, Q2)
+}

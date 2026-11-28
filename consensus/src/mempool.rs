@@ -1,7 +1,7 @@
 use crate::consensus::{Round, CHANNEL_CAPACITY};
 use crate::error::{ConsensusError, ConsensusResult};
 use crate::messages::Block;
-use crypto::Digest;
+use crypto::{Digest, PublicKey};
 use crypto::Hash as _;
 use futures::future::try_join_all;
 use futures::stream::futures_unordered::FuturesUnordered;
@@ -11,6 +11,8 @@ use mempool::ConsensusMempoolMessage;
 use std::collections::HashMap;
 use store::Store;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
+// use futures::future::join_all;
+use tracing::instrument;
 
 pub struct MempoolDriver {
     store: Store,
@@ -22,7 +24,7 @@ impl MempoolDriver {
     pub fn new(
         store: Store,
         tx_mempool: Sender<ConsensusMempoolMessage>,
-        tx_loopback: Sender<Block>,
+        tx_loopback: Sender<((Block, Digest), PublicKey)>,
     ) -> Self {
         let (tx_payload_waiter, rx_payload_waiter) = channel(CHANNEL_CAPACITY);
 
@@ -37,15 +39,25 @@ impl MempoolDriver {
         }
     }
 
-    pub async fn verify(&mut self, block: Block) -> ConsensusResult<bool> {
-        let mut missing = Vec::new();
-        for x in &block.payload {
-            if self.store.read(x.to_vec()).await?.is_none() {
-                missing.push(x.clone());
-            }
-        }
+    #[instrument(level = "trace", skip_all)]
+    pub async fn verify(&mut self, block: Block, digest: Digest, sender: PublicKey) -> ConsensusResult<bool> {
+        let now = std::time::Instant::now();
+        // let mut missing = Vec::new();
+        // for x in &block.payload {
+        //     if self.store.read(x.to_vec()).await?.is_none() {
+        //         missing.push(x.clone());
+        //     }
+        // }
+        // let results = join_all(block.payload.iter().map(|x| self.store.exist(x.to_vec()))).await;
+        // for (x, result) in block.payload.iter().zip(results) {
+        //     if !result? {
+        //         missing.push(x.clone());
+        //     }
+        // }
+        let missing = self.store.exist(block.payload.clone()).await;
 
         if missing.is_empty() {
+            crypto::metrics::addMempool(now.elapsed());
             return Ok(true);
         }
 
@@ -56,10 +68,11 @@ impl MempoolDriver {
             .expect("Failed to send sync message");
 
         self.tx_payload_waiter
-            .send(PayloadWaiterMessage::Wait(missing, Box::new(block)))
+            .send(PayloadWaiterMessage::Wait(missing, Box::new(block), digest, sender))
             .await
             .expect("Failed to send message to payload waiter");
 
+        crypto::metrics::addMempool(now.elapsed());
         Ok(false)
     }
 
@@ -80,21 +93,21 @@ impl MempoolDriver {
 
 #[derive(Debug)]
 enum PayloadWaiterMessage {
-    Wait(Vec<Digest>, Box<Block>),
+    Wait(Vec<Digest>, Box<Block>, Digest, PublicKey),
     Cleanup(Round),
 }
 
 struct PayloadWaiter {
     store: Store,
     rx_message: Receiver<PayloadWaiterMessage>,
-    tx_loopback: Sender<Block>,
+    tx_loopback: Sender<((Block, Digest), PublicKey)>,
 }
 
 impl PayloadWaiter {
     pub fn spawn(
         store: Store,
         rx_message: Receiver<PayloadWaiterMessage>,
-        tx_loopback: Sender<Block>,
+        tx_loopback: Sender<((Block, Digest), PublicKey)>,
     ) {
         tokio::spawn(async move {
             Self {
@@ -109,12 +122,12 @@ impl PayloadWaiter {
 
     async fn waiter(
         mut missing: Vec<(Digest, Store)>,
-        deliver: Box<Block>,
+        deliver: (Box<Block>, Digest, PublicKey),
         mut handler: Receiver<()>,
-    ) -> ConsensusResult<Option<Box<Block>>> {
+    ) -> ConsensusResult<Option<(Box<Block>, Digest, PublicKey)>> {
         let waiting: Vec<_> = missing
             .iter_mut()
-            .map(|(x, y)| y.notify_read(x.to_vec()))
+            .map(|(x, y)| y.notify_read(x.to_vec(), false))
             .collect();
         tokio::select! {
             result = try_join_all(waiting) => {
@@ -132,17 +145,15 @@ impl PayloadWaiter {
         loop {
             tokio::select! {
                 Some(message) = self.rx_message.recv() => match message {
-                    PayloadWaiterMessage::Wait(missing, block) => {
-                        let block_digest = block.digest();
-
+                    PayloadWaiterMessage::Wait(missing, block, block_digest, sender) => {
                         if pending.contains_key(&block_digest) {
                             continue;
                         }
 
                         let (tx_cancel, rx_cancel) = channel(1);
-                        pending.insert(block_digest, (block.round, tx_cancel));
+                        pending.insert(block_digest.clone(), (block.round, tx_cancel));
                         let wait_for = missing.iter().cloned().map(|x| (x, store_copy.clone())).collect();
-                        let fut = Self::waiter(wait_for, block, rx_cancel);
+                        let fut = Self::waiter(wait_for, (block, block_digest, sender), rx_cancel);
                         waiting.push(fut);
                     },
                     PayloadWaiterMessage::Cleanup(mut round) => {
@@ -156,9 +167,9 @@ impl PayloadWaiter {
                 },
                 Some(result) = waiting.next() => {
                     match result {
-                        Ok(Some(block)) => {
-                            let _ = pending.remove(&block.digest());
-                            self.tx_loopback.send(*block).await.expect("Failed to send consensus message");
+                        Ok(Some((block, digest, sender))) => {
+                            let _ = pending.remove(&digest);
+                            self.tx_loopback.send(((*block, digest), sender)).await.expect("Failed to send consensus message");
                         },
                         Ok(None) => (),
                         Err(e) => error!("{}", e)

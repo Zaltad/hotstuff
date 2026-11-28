@@ -8,12 +8,16 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use crypto::{Digest, PublicKey};
 use futures::sink::SinkExt as _;
-use log::{info, warn};
+use tracing::{info, warn};
 use network::{MessageHandler, Receiver as NetworkReceiver, Writer};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
+use ed25519_dalek::Sha512;
 use store::Store;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
+use crate::Mode;
+use ed25519_dalek::Digest as _;
+use std::convert::TryInto;
 
 #[cfg(test)]
 #[path = "tests/mempool_tests.rs"]
@@ -51,7 +55,9 @@ pub struct Mempool {
     /// The persistent storage.
     store: Store,
     /// Send messages to consensus.
-    tx_consensus: Sender<Digest>,
+    tx_consensusMempool: Sender<Digest>,
+    tx_consensus: Sender<MempoolMessage>,
+    mode: Mode,
 }
 
 impl Mempool {
@@ -61,7 +67,9 @@ impl Mempool {
         parameters: Parameters,
         store: Store,
         rx_consensus: Receiver<ConsensusMempoolMessage>,
-        tx_consensus: Sender<Digest>,
+        tx_consensusMempool: Sender<Digest>,
+        tx_consensus: Sender<MempoolMessage>,
+        mode: Mode,
     ) {
         // NOTE: This log entry is used to compute performance.
         parameters.log();
@@ -72,13 +80,19 @@ impl Mempool {
             committee,
             parameters,
             store,
+            tx_consensusMempool,
             tx_consensus,
+            mode,
         };
 
+        let (txQueued, rxQueued) = channel(CHANNEL_CAPACITY);
+        let (txQueueRemove, rxQueueRemove) = channel(CHANNEL_CAPACITY);
         // Spawn all mempool tasks.
-        mempool.handle_consensus_messages(rx_consensus);
         mempool.handle_clients_transactions();
-        mempool.handle_mempool_messages();
+        if mempool.parameters.mempool {
+            mempool.handle_consensus_messages(rx_consensus, rxQueued, rxQueueRemove);
+            mempool.handle_mempool_messages(txQueued, txQueueRemove);
+        }
 
         info!(
             "Mempool successfully booted on {}",
@@ -91,7 +105,7 @@ impl Mempool {
     }
 
     /// Spawn all tasks responsible to handle messages from the consensus.
-    fn handle_consensus_messages(&self, rx_consensus: Receiver<ConsensusMempoolMessage>) {
+    fn handle_consensus_messages(&self, rx_consensus: Receiver<ConsensusMempoolMessage>, rxQueued: Receiver<Digest>, rxQueueRemove: Receiver<Digest>) {
         // The `Synchronizer` is responsible to keep the mempool in sync with the others. It handles the commands
         // it receives from the consensus (which are mainly notifications that we are out of sync).
         Synchronizer::spawn(
@@ -102,6 +116,11 @@ impl Mempool {
             self.parameters.sync_retry_delay,
             self.parameters.sync_retry_nodes,
             /* rx_message */ rx_consensus,
+            rxQueued,
+            rxQueueRemove,
+            self.mode,
+            self.parameters.grace,
+            self.parameters.getNetworkDelay()
         );
     }
 
@@ -130,31 +149,37 @@ impl Mempool {
             self.parameters.max_batch_delay,
             /* rx_transaction */ rx_batch_maker,
             /* tx_message */ tx_quorum_waiter,
+            /* tx_message */ self.tx_consensus.clone(),
             /* mempool_addresses */
             self.committee.broadcast_addresses(&self.name),
+            self.parameters.mempool,
+            self.parameters.getNetworkDelay()
         );
 
         // The `QuorumWaiter` waits for 2f authorities to acknowledge reception of the batch. It then forwards
         // the batch to the `Processor`.
-        QuorumWaiter::spawn(
-            self.committee.clone(),
-            /* stake */ self.committee.stake(&self.name),
-            /* rx_message */ rx_quorum_waiter,
-            /* tx_batch */ tx_processor,
-        );
+        if self.parameters.mempool {
+            QuorumWaiter::spawn(
+                self.committee.clone(),
+                /* stake */ self.committee.stake(&self.name),
+                /* rx_message */ rx_quorum_waiter,
+                /* tx_batch */ tx_processor,
+            );
 
-        // The `Processor` hashes and stores the batch. It then forwards the batch's digest to the consensus.
-        Processor::spawn(
-            self.store.clone(),
-            /* rx_batch */ rx_processor,
-            /* tx_digest */ self.tx_consensus.clone(),
-        );
+            // The `Processor` hashes and stores the batch. It then forwards the batch's digest to the consensus.
+            Processor::spawn(
+                self.store.clone(),
+                /* rx_batch */ rx_processor,
+                /* tx_digest */ Some(self.tx_consensusMempool.clone()),
+                None,
+            );
+        }
 
         info!("Mempool listening to client transactions on {}", address);
     }
 
     /// Spawn all tasks responsible to handle messages from other mempools.
-    fn handle_mempool_messages(&self) {
+    fn handle_mempool_messages(&self, txQueued: Sender<Digest>, txQueueRemove: Sender<Digest>) {
         let (tx_helper, rx_helper) = channel(CHANNEL_CAPACITY);
         let (tx_processor, rx_processor) = channel(CHANNEL_CAPACITY);
 
@@ -170,6 +195,7 @@ impl Mempool {
             MempoolReceiverHandler {
                 tx_helper,
                 tx_processor,
+                txQueued
             },
         );
 
@@ -178,6 +204,7 @@ impl Mempool {
             self.committee.clone(),
             self.store.clone(),
             /* rx_request */ rx_helper,
+            self.parameters.getNetworkDelay()
         );
 
         // This `Processor` hashes and stores the batches we receive from the other mempools. It then forwards the
@@ -185,7 +212,8 @@ impl Mempool {
         Processor::spawn(
             self.store.clone(),
             /* rx_batch */ rx_processor,
-            /* tx_digest */ self.tx_consensus.clone(),
+            /* tx_digest */ None,//self.tx_consensusMempool.clone(), //TODO onlyOwn
+            Some(txQueueRemove),
         );
 
         info!("Mempool listening to mempool messages on {}", address);
@@ -217,22 +245,30 @@ impl MessageHandler for TxReceiverHandler {
 #[derive(Clone)]
 struct MempoolReceiverHandler {
     tx_helper: Sender<(Vec<Digest>, PublicKey)>,
-    tx_processor: Sender<SerializedBatchMessage>,
+    tx_processor: Sender<(SerializedBatchMessage, Digest)>,
+    txQueued: Sender<Digest>,
 }
 
 #[async_trait]
 impl MessageHandler for MempoolReceiverHandler {
     async fn dispatch(&self, writer: &mut Writer, serialized: Bytes) -> Result<(), Box<dyn Error>> {
         // Reply with an ACK.
+        let now = std::time::Instant::now();
         let _ = writer.send(Bytes::from("Ack")).await;
+        crypto::metrics::addNetwork(now.elapsed());
 
         // Deserialize and parse the message.
         match bincode::deserialize(&serialized) {
-            Ok(MempoolMessage::Batch(..)) => self
-                .tx_processor
-                .send(serialized.to_vec())
-                .await
-                .expect("Failed to send batch"),
+            Ok(MempoolMessage::Batch(..)) => {
+                let bytes = serialized.to_vec();
+                let digest = Digest(Sha512::digest(&bytes).as_slice()[..32].try_into().unwrap());
+                let _ = self.txQueued.send(digest.clone()).await;
+                self
+                    .tx_processor
+                    .send((bytes, digest))
+                    .await
+                    .expect("Failed to send batch");
+            },
             Ok(MempoolMessage::BatchRequest(missing, requestor)) => self
                 .tx_helper
                 .send((missing, requestor))
@@ -240,6 +276,7 @@ impl MessageHandler for MempoolReceiverHandler {
                 .expect("Failed to send batch request"),
             Err(e) => warn!("Serialization error: {}", e),
         }
+        crypto::metrics::addMempool(now.elapsed());
         Ok(())
     }
 }

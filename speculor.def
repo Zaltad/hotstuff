@@ -1,0 +1,41 @@
+Bootstrap: localimage
+From: images/speculor-toolchain.sif
+Stage: build
+
+%setup
+    mkdir -p ${APPTAINER_ROOTFS}/cargo-cache
+    mkdir -p ${APPTAINER_ROOTFS}/target-cache
+
+%files
+    consensus /root/consensus
+    crypto /root/crypto
+    mempool /root/mempool
+    network /root/network
+    node /root/node
+    store /root/store
+    Cargo.toml /root/Cargo.toml
+
+%post
+    export CARGO_HOME=/cargo-cache
+    export CARGO_TARGET_DIR=/target-cache
+    cd /root
+    (cd node && cargo build --release --features benchmark)
+    mkdir -p /root/final-binaries
+    cp /target-cache/release/node /root/final-binaries/node
+    cp /target-cache/release/client /root/final-binaries/client
+    strip /root/final-binaries/node /root/final-binaries/client
+
+Bootstrap: localimage
+From: images/pure.sif
+Stage: final
+
+%setup
+    mkdir -p ${APPTAINER_ROOTFS}/cargo-cache
+    mkdir -p ${APPTAINER_ROOTFS}/target-cache
+
+%files from build
+    /root/final-binaries/node /root/final-binaries/node
+    /root/final-binaries/client /root/final-binaries/client
+
+%runscript
+    exec /bin/bash

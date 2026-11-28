@@ -1,8 +1,15 @@
 use crypto::PublicKey;
-use log::info;
+use tracing::info;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::time::Duration;
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum Mode {
+    Speculor,
+    Normal,
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct Parameters {
@@ -19,6 +26,10 @@ pub struct Parameters {
     /// The delay after which the workers seal a batch of transactions, even if `max_batch_size`
     /// is not reached. Denominated in ms.
     pub max_batch_delay: u64,
+    pub verify: bool,
+    pub mempool: bool,
+    pub grace: bool,
+    pub delay: f64,
 }
 
 impl Default for Parameters {
@@ -29,6 +40,10 @@ impl Default for Parameters {
             sync_retry_nodes: 3,
             batch_size: 500_000,
             max_batch_delay: 100,
+            verify: true,
+            mempool: true,
+            grace: false,
+            delay: 0.0,
         }
     }
 }
@@ -41,10 +56,22 @@ impl Parameters {
         info!("Sync retry nodes set to {} nodes", self.sync_retry_nodes);
         info!("Batch size set to {} B", self.batch_size);
         info!("Max batch delay set to {} ms", self.max_batch_delay);
+        info!("mempool {}", self.mempool);
+        info!("grace {}", self.grace);
+        info!("delay {}", self.delay);
+    }
+
+    pub fn getNetworkDelay(&self) -> Duration {
+        let nanos = if self.delay > 0.0 {
+            (self.delay * 1_000_000.0).round() as u64
+        } else {
+            0
+        };
+        // let ms = .and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
+        Duration::from_nanos(nanos)
     }
 }
 
-pub type EpochNumber = u128;
 pub type Stake = u32;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -60,11 +87,10 @@ pub struct Authority {
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Committee {
     pub authorities: HashMap<PublicKey, Authority>,
-    pub epoch: EpochNumber,
 }
 
 impl Committee {
-    pub fn new(info: Vec<(PublicKey, Stake, SocketAddr, SocketAddr)>, epoch: EpochNumber) -> Self {
+    pub fn new(info: Vec<(PublicKey, Stake, SocketAddr, SocketAddr)>) -> Self {
         Self {
             authorities: info
                 .into_iter()
@@ -77,7 +103,6 @@ impl Committee {
                     (name, authority)
                 })
                 .collect(),
-            epoch,
         }
     }
 

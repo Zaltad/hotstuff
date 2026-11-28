@@ -1,3 +1,5 @@
+pub mod metrics;
+
 // Copyright(C) Facebook, Inc. and its affiliates.
 use ed25519_dalek as dalek;
 use ed25519_dalek::ed25519;
@@ -10,12 +12,78 @@ use std::convert::{TryFrom, TryInto};
 use std::fmt;
 use tokio::sync::mpsc::{channel, Sender};
 use tokio::sync::oneshot;
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use std::collections::HashMap;
+use tracing::{trace};
+use std::time::{Instant};
 
 #[cfg(test)]
 #[path = "tests/crypto_tests.rs"]
 pub mod crypto_tests;
 
 pub type CryptoError = ed25519::Error;
+
+type HmacSha256 = Hmac<Sha256>;
+
+pub const MAC_KEY_LENGTH: usize = 32;
+pub const MAC_TAG_LENGTH: usize = 32;
+pub type MacKey = [u8; MAC_KEY_LENGTH];
+pub type MacTag = [u8; MAC_TAG_LENGTH];
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct PairMacKey {
+    pub sharedSecret: Vec<u8>,
+}
+
+impl PairMacKey {
+    pub fn new() -> Self {
+        let mut key = vec![0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        Self { sharedSecret: key }
+    }
+
+    pub fn sign(&self, message: &[u8]) -> [u8; 32] {
+        let macStart = Instant::now();
+        let mut mac = HmacSha256::new_from_slice(&self.sharedSecret).expect("HMAC can take key of any size");
+        mac.update(message);
+        let result = mac.finalize();
+        let res = result.into_bytes().into();
+        metrics::addMac(macStart.elapsed());
+        res
+    }
+
+    pub fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+        let macStart = Instant::now();
+        let mut mac = HmacSha256::new_from_slice(&self.sharedSecret).expect("HMAC can take key of any size");
+        mac.update(message);
+        let ok = mac.verify_slice(signature).is_ok();
+        metrics::addMac(macStart.elapsed());
+        ok
+    }
+}
+
+#[derive(Clone)]
+pub struct MacService {
+    keys: HashMap<PublicKey, PairMacKey>,
+}
+
+impl MacService {
+    pub fn new(keys: HashMap<PublicKey, PairMacKey>) -> Self {
+        Self { keys }
+    }
+
+    pub fn tag(&self, peer: &PublicKey, bytes: &[u8]) -> Option<[u8; 32]> {
+        self.keys.get(peer).map(|key| key.sign(bytes))
+    }
+
+    pub fn verify(&self, peer: &PublicKey, bytes: &[u8], tag: &[u8]) -> bool {
+        match self.keys.get(peer) {
+            Some(key) => key.verify(bytes, tag),
+            None => false,
+        }
+    }
+}
 
 /// Represents a hash digest (32 bytes).
 #[derive(Hash, PartialEq, Default, Eq, Clone, Deserialize, Serialize, Ord, PartialOrd)]
@@ -175,47 +243,76 @@ where
 }
 
 /// Represents an ed25519 signature.
-#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug, Hash, PartialEq, Eq)]
 pub struct Signature {
     part1: [u8; 32],
     part2: [u8; 32],
 }
 
 impl Signature {
+    // pub fn corrupted(digest: &Digest, secret: &SecretKey) -> Self {
+    //     let mut sig = Signature::new(digest, secret);
+    //     sig.part1[0] ^= 0xFF;
+    //     sig
+    // }
+
     pub fn new(digest: &Digest, secret: &SecretKey) -> Self {
+        let now = Instant::now();
         let keypair = dalek::Keypair::from_bytes(&secret.0).expect("Unable to load secret key");
         let sig = keypair.sign(&digest.0).to_bytes();
         let part1 = sig[..32].try_into().expect("Unexpected signature length");
         let part2 = sig[32..64].try_into().expect("Unexpected signature length");
+        metrics::addSignature(now.elapsed());
         Signature { part1, part2 }
     }
 
-    fn flatten(&self) -> [u8; 64] {
+    pub fn flatten(&self) -> [u8; 64] {
         [self.part1, self.part2]
             .concat()
             .try_into()
             .expect("Unexpected signature length")
     }
 
-    pub fn verify(&self, digest: &Digest, public_key: &PublicKey) -> Result<(), CryptoError> {
-        let signature = ed25519::signature::Signature::from_bytes(&self.flatten())?;
-        let key = dalek::PublicKey::from_bytes(&public_key.0)?;
-        key.verify_strict(&digest.0, &signature)
+    pub fn verify(&self, digest: &Digest, public_key: &PublicKey, verify: bool) -> Result<(), CryptoError> {
+        let now = Instant::now();
+        let res: Result<(), CryptoError>;
+        if !verify {
+            res = Ok(());
+        } else {
+            let signature = ed25519::signature::Signature::from_bytes(&self.flatten())?;
+            let key = dalek::PublicKey::from_bytes(&public_key.0)?;
+            res = key.verify_strict(&digest.0, &signature);
+        }
+        let elapsed = now.elapsed();
+        metrics::addSignature(elapsed);
+        trace!("Elapsed: {:.2?} strict {}", elapsed, digest);
+        res
     }
 
-    pub fn verify_batch<'a, I>(digest: &Digest, votes: I) -> Result<(), CryptoError>
+    pub fn verify_batch<'a, I>(digest: &Digest, votes: I, verify: bool) -> Result<(), CryptoError>
     where
-        I: IntoIterator<Item = &'a (PublicKey, Signature)>,
+        // I: IntoIterator<Item = &'a (PublicKey, Signature)>,
+        I: IntoIterator<Item = (&'a PublicKey, &'a Signature)>,
     {
-        let mut messages: Vec<&[u8]> = Vec::new();
-        let mut signatures: Vec<dalek::Signature> = Vec::new();
-        let mut keys: Vec<dalek::PublicKey> = Vec::new();
-        for (key, sig) in votes.into_iter() {
-            messages.push(&digest.0[..]);
-            signatures.push(ed25519::signature::Signature::from_bytes(&sig.flatten())?);
-            keys.push(dalek::PublicKey::from_bytes(&key.0)?);
+        let now = Instant::now();
+        let res: Result<(), CryptoError>;
+        if !verify {
+            res = Ok(())
+        } else {
+            let mut messages: Vec<&[u8]> = Vec::new();
+            let mut signatures: Vec<dalek::Signature> = Vec::new();
+            let mut keys: Vec<dalek::PublicKey> = Vec::new();
+            for (key, sig) in votes.into_iter() {
+                messages.push(&digest.0[..]);
+                signatures.push(ed25519::signature::Signature::from_bytes(&sig.flatten())?);
+                keys.push(dalek::PublicKey::from_bytes(&key.0)?);
+            }
+            res = dalek::verify_batch(&messages[..], &signatures[..], &keys[..]);
         }
-        dalek::verify_batch(&messages[..], &signatures[..], &keys[..])
+        let elapsed = now.elapsed();
+        metrics::addSignature(elapsed);
+        trace!("Elapsed: {:.2?} batch {}", elapsed, digest);
+        res
     }
 }
 

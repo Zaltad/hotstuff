@@ -4,6 +4,7 @@ mod aggregator;
 mod config;
 mod consensus;
 mod core;
+mod speculor;
 mod helper;
 mod leader;
 mod mempool;
@@ -16,6 +17,6 @@ mod timer;
 #[path = "tests/common.rs"]
 mod common;
 
-pub use crate::config::{Committee, Parameters};
+pub use crate::config::{Committee, CommitteeOrder, Parameters, Authority};
 pub use crate::consensus::Consensus;
-pub use crate::messages::{Block, QC, TC};
+pub use crate::messages::{Block, QC, TC, Transaction};

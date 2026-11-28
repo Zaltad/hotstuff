@@ -1,2 +1,7 @@
 [workspace]
 members = ["store", "crypto", "network", "mempool", "consensus", "node"]
+
+[workspace.lints.rust]
+non_snake_case = "allow"
+#unused = "allow"
+dead_code = "allow"

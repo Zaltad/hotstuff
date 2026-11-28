@@ -6,7 +6,7 @@
     },
     "ports": {
         "consensus": 8000,
-        "mempool": 7000,
+        "mempool": 7001,
         "front": 6000
     },
     "repo": {
